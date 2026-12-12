@@ -116,3 +116,21 @@ client 1-N service appointments - user 1-N notifications - users N-N cars (favor
   server starts on a database (it only adds what is missing; cars you delete later do not come back). `npm run seed` does the same by hand.
 - The colour a customer picks is saved with the booking and shown to the admin/staff (Approvals, Clients) and to the customer (My bookings).
 - Cars 12-52 have no photo file: the website loads the model's photo from Wikipedia and falls back to a drawing; the admin can upload a real photo for any car.
+
+## Deploying on Vercel (free)
+
+The whole site (React pages + Express API) runs on one Vercel project. The API runs as a serverless function (`api/index.js`), so
+login sessions, the failed-login counter and the "one car at a time" lock are stored in MongoDB, not in memory.
+
+1. Push the project to GitHub.
+2. In MongoDB Atlas > Network Access, allow `0.0.0.0/0` (Vercel has no fixed IP).
+3. On vercel.com: Add New > Project > pick the repository. Leave **Root Directory** empty (the project root).
+   Vercel reads `vercel.json` (build command, output folder and routes), so no other setting is needed.
+4. Add these Environment Variables, then Deploy:
+   - `MONGODB_URI` - your Atlas connection string (with the database name `cardealership`)
+   - `GEMINI_API_KEY` - for the assistant
+   - `NODE_ENV` = `production`
+5. Open the `.vercel.app` address. The first request after a quiet period is a little slower (cold start).
+
+Limits on the free plan: a request body can be at most about 4.5 MB (car photos are limited to 4 MB; ID photos are shrunk by the browser first),
+and a request can run for at most 60 seconds.

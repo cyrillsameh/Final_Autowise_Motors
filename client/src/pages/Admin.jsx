@@ -6,7 +6,7 @@ import Field from "../components/Field.jsx";
 import { ErrorBox, Loading } from "../components/State.jsx";
 import { useToast } from "../components/Toast.jsx";
 
-const MAX = 5 * 1024 * 1024;
+const MAX = 4 * 1024 * 1024;
 
 function AddCar() {
   const toast = useToast();
@@ -26,7 +26,7 @@ function AddCar() {
     setFileError("");
     if (!f) return setFile(null);
     if (!/^image\/(jpeg|png|webp)$/.test(f.type)) { setFileError("Choose a JPG, PNG or WebP image"); return setFile(null); }
-    if (f.size > MAX) { setFileError("The image is larger than 5 MB"); return setFile(null); }
+    if (f.size > MAX) { setFileError("The image is larger than 4 MB"); return setFile(null); }
     setFile(f);
   }
 
@@ -59,7 +59,7 @@ function AddCar() {
       <datalist id="typeList">{types.map((t) => <option key={t} value={t} />)}</datalist>
       <Field label="Price (EGP)" type="number" min="1" {...form.bind("price")} />
       <Field label="Rent per day (EGP)" type="number" min="1" {...form.bind("rent")} />
-      <Field label="Car photo (JPG, PNG or WebP, up to 5 MB, optional)" type="file" accept="image/jpeg,image/png,image/webp" className="full" error={fileError} onChange={pick} />
+      <Field label="Car photo (JPG, PNG or WebP, up to 4 MB, optional)" type="file" accept="image/jpeg,image/png,image/webp" className="full" error={fileError} onChange={pick} />
       {error ? <p className="full error" role="alert">{error}</p> : null}
       <div className="full actions"><button className="btn" type="submit" disabled={busy}>{busy ? "Saving..." : "Add car"}</button></div>
     </form>

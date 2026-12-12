@@ -5,7 +5,7 @@ const connectDB = require("./config/db");
 const { systemPrompt, askGemini, splitCars, AssistantError } = require("./lib/assistant");
 const { DEFAULT_COLORS, PALETTE } = require("./config/defaults");
 const { seedCatalogue } = require("./lib/seedData");
-const { User, Category, Car, Client, Booking, Payment, ServiceType, ServiceAppointment, Notification, Favorite, IdDocument, CarImage, Meta } = require("./models");
+const { User, Category, Car, Client, Booking, Payment, ServiceType, ServiceAppointment, Notification, Favorite, IdDocument, CarImage, Meta, Session, Lock } = require("./models");
 
 const express = require("express");
 const fs = require("fs");
@@ -13,6 +13,14 @@ const path = require("path");
 const crypto = require("crypto");
 
 const app = express();
+
+// Every API / photo request waits until the database is connected (needed on Vercel, where the server starts per request).
+app.use(["/api", "/uploads"], (req, res, next) => {
+    init().then(() => next(), (e) => {
+        console.error("Database not ready:", e.message);
+        res.status(503).json({ error: "The database is not reachable right now. Try again in a moment." });
+    });
+});
 const PORT = process.env.PORT || 3000;
 
 
@@ -266,8 +274,6 @@ const SESSION_MS = 8 * 60 * 60 * 1000;
 const LOCK_MS = 15 * 60 * 1000;
 const MAX_FAILS = 5;
 
-const sessions = new Map();
-const attempts = new Map();
 
 function hashPassword(password, salt) {
     salt = salt || crypto.randomBytes(16).toString("hex");
@@ -287,35 +293,39 @@ function checkPassword(password, rec) {
 
 const DUMMY = hashPassword(crypto.randomBytes(8).toString("hex"));
 
-function currentUser(req) {
+async function currentUser(req) {
     const m = (req.headers.cookie || "").match(/(?:^|;\s*)sid=([a-f0-9]{64})/);
-    const s = m && sessions.get(m[1]);
+    const s = m && await Session.findOne({ token: m[1] }).lean();
 
     if (!s) {
         return null;
     }
 
     if (s.expires < Date.now()) {
-        sessions.delete(m[1]);
+        await Session.deleteOne({ token: m[1] });
         return null;
     }
 
-    return Object.assign({ token: m[1] }, s);
+    return { token: s.token, expires: s.expires.getTime(), id: s.userId, username: s.username, role: s.role, name: s.name, phone: s.phone };
 }
 
-const requireRole = (...roles) => (req, res, next) => {
-    const s = currentUser(req);
+const requireRole = (...roles) => async (req, res, next) => {
+    try {
+        const s = await currentUser(req);
 
-    if (!s) {
-        return res.status(401).json({ error: "Login required" });
+        if (!s) {
+            return res.status(401).json({ error: "Login required" });
+        }
+
+        if (!roles.includes(s.role)) {
+            return res.status(403).json({ error: "You do not have permission to do this" });
+        }
+
+        req.user = s;
+        next();
+    } catch (e) {
+        next(e);
     }
-
-    if (!roles.includes(s.role)) {
-        return res.status(403).json({ error: "You do not have permission to do this" });
-    }
-
-    req.user = s;
-    next();
 };
 
 // Same website and API -> Strict. Website on another domain (CORS_ORIGIN set) -> the cookie must be SameSite=None + Secure.
@@ -323,7 +333,7 @@ const cookie = (value, maxAge) =>
     `sid=${value}; HttpOnly; Path=/; Max-Age=${maxAge}` +
     (CROSS_SITE ? "; SameSite=None; Secure" : "; SameSite=Strict" + (process.env.NODE_ENV === "production" ? "; Secure" : ""));
 
-function startSession(res, user) {
+async function startSession(res, user) {
     const info = {
         username: user.username,
         role: user.role,
@@ -333,18 +343,15 @@ function startSession(res, user) {
 
     const token = crypto.randomBytes(32).toString("hex");
 
-    sessions.set(
-        token,
-        Object.assign({ expires: Date.now() + SESSION_MS, id: user._id }, info)
-    );
+    await Session.create(Object.assign({ token, userId: user._id, expires: new Date(Date.now() + SESSION_MS) }, info));
 
     res.setHeader("Set-Cookie", cookie(token, SESSION_MS / 1000));
 
     return info;
 }
 
-app.get("/api/v1/auth/me", (req, res) => {
-    const s = currentUser(req);
+app.get("/api/v1/auth/me", route(async (req, res) => {
+    const s = await currentUser(req);
 
     res.json(
         s
@@ -356,10 +363,11 @@ app.get("/api/v1/auth/me", (req, res) => {
             }
             : { role: null }
     );
-});
+}));
 
 app.post("/api/v1/auth/login", route(async (req, res) => {
-    const a = attempts.get(req.ip);
+    const failKey = "login:" + req.ip;
+    const a = await Lock.findById(failKey).lean();
 
     if (a && Date.now() - a.first < LOCK_MS && a.count >= MAX_FAILS) {
         throw new HttpError(429, "Too many failed attempts. Try again in 15 minutes.");
@@ -383,28 +391,28 @@ app.post("/api/v1/auth/login", route(async (req, res) => {
 
     if (!user || !okPass) {
         if (!a || Date.now() - a.first >= LOCK_MS) {
-            attempts.set(req.ip, { count: 1, first: Date.now() });
+            await Lock.updateOne({ _id: failKey }, { $set: { count: 1, first: new Date(), expiresAt: new Date(Date.now() + LOCK_MS) } }, { upsert: true });
         } else {
-            a.count++;
+            await Lock.updateOne({ _id: failKey }, { $inc: { count: 1 } });
         }
 
         throw new HttpError(401, "Wrong username or password");
     }
 
-    attempts.delete(req.ip);
-    res.json(startSession(res, user));
+    await Lock.deleteOne({ _id: failKey });
+    res.json(await startSession(res, user));
 }));
 
-app.post("/api/v1/auth/logout", (req, res) => {
-    const s = currentUser(req);
+app.post("/api/v1/auth/logout", route(async (req, res) => {
+    const s = await currentUser(req);
 
     if (s) {
-        sessions.delete(s.token);
+        await Session.deleteOne({ token: s.token });
     }
 
     res.setHeader("Set-Cookie", cookie("", 0));
     res.json({ role: null });
-});
+}));
 
 /* ---------- customer sign-up ---------- */
 const signups = new Map();
@@ -454,7 +462,7 @@ app.post("/api/v1/auth/register", route(async (req, res) => {
 
     const created = await User.create(user);
 
-    res.status(201).json(startSession(res, created));
+    res.status(201).json(await startSession(res, created));
 }));
 
 /* Every API route below needs a login. */
@@ -522,11 +530,7 @@ app.delete("/api/v1/users/:username", requireRole("admin"), route(async (req, re
     await Notification.deleteMany({ user: user._id });
     await Favorite.deleteMany({ user: user._id });
 
-    for (const [token, s] of sessions) {
-        if (s.username === user.username) {
-            sessions.delete(token);
-        }
-    }
+    await Session.deleteMany({ userId: user._id });
 
     res.json({ deleted: user.username });
 }));
@@ -760,22 +764,29 @@ const minutes = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
 const DRIVE_MINUTES = 30;                                   // a test drive takes the car for 30 minutes
 
 // Two requests for the same car are handled one after the other, so both cannot pass the check at the same moment.
-const carLocks = new Map();
+// The lock is a record in MongoDB (unique _id), so it also works when several server instances run at once (Vercel).
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function withCarLock(key, fn) {
-    const previous = carLocks.get(key) || Promise.resolve();
-    let release;
-    const mine = new Promise((r) => { release = r; });
-    const chain = previous.then(() => mine);
+    const id = "car:" + key;
+    const giveUp = Date.now() + 8000;
 
-    carLocks.set(key, chain);
-    await previous;
+    for (;;) {
+        try {
+            await Lock.create({ _id: id, expiresAt: new Date(Date.now() + 10000) });
+            break;
+        } catch (e) {
+            if (e.code !== 11000) throw e;
+            await Lock.deleteOne({ _id: id, expiresAt: { $lt: new Date() } });   // a lock nobody released (crashed request)
+            if (Date.now() > giveUp) throw new HttpError(409, "Another request for this car is being processed. Please try again.");
+            await sleep(60);
+        }
+    }
 
     try {
         return await fn();
     } finally {
-        release();
-        if (carLocks.get(key) === chain) carLocks.delete(key);
+        await Lock.deleteOne({ _id: id });
     }
 }
 
@@ -914,10 +925,10 @@ app.post("/api/v1/test-drives", route(async (req, res) => {
 // Step 1: the buyer uploads a photo of the ID card (raw image bytes). It stays private.
 app.post(
     "/api/v1/id-documents",
-    express.raw({ type: ["image/jpeg", "image/png", "image/webp"], limit: "5mb" }),
+    express.raw({ type: ["image/jpeg", "image/png", "image/webp"], limit: "4mb" }),
     route(async (req, res) => {
         if (!Buffer.isBuffer(req.body) || !req.body.length) {
-            throw bad("Choose a JPG, PNG or WebP photo of the ID card (max 5 MB)");
+            throw bad("Choose a JPG, PNG or WebP photo of the ID card (max 4 MB)");
         }
 
         const ext = imageType(req.body);
@@ -1262,11 +1273,11 @@ app.post(
     requireRole("admin"),
     express.raw({
         type: ["image/jpeg", "image/png", "image/webp"],
-        limit: "5mb"
+        limit: "4mb"
     }),
     route(async (req, res) => {
         if (!Buffer.isBuffer(req.body) || !req.body.length) {
-            throw bad("Choose a JPG, PNG or WebP image (max 5 MB)");
+            throw bad("Choose a JPG, PNG or WebP image (max 4 MB)");
         }
 
         const ext = imageType(req.body);
@@ -1302,7 +1313,7 @@ app.use((err, req, res, next) => {
     res.status(err.status || 500).json({
         error:
             err.type === "entity.too.large"
-                ? "Image is too large (max 5 MB)"
+                ? "Image is too large (max 4 MB)"
                 : "Invalid request"
     });
 });
@@ -1348,20 +1359,40 @@ async function syncCatalogue() {
     await Meta.updateOne({ key: "catalogue" }, { $set: { value: CATALOGUE_VERSION } }, { upsert: true });
 }
 
-connectDB()
-    .then(async () => {
-        // purchases made before the approval step existed have no paperwork date: treat them as already approved
-        const old = await Booking.updateMany({ kind: "purchase", status: "pending", paperworkDate: { $exists: false } }, { status: "confirmed" });
-        if (old.modifiedCount) console.log(`${old.modifiedCount} older purchase(s) marked as approved`);
-        await importOldPhotos();
-        await syncCatalogue();
-    })
-    .then(() => {
-        app.listen(PORT, () => {
-            console.log(`Autowise Motors running at http://localhost:${PORT}`);
+// Everything that must happen once before the first request: connect, small fixes, photos, catalogue.
+let ready = null;
+
+function init() {
+    if (!ready) {
+        ready = connectDB()
+            .then(async () => {
+                // purchases made before the approval step existed have no paperwork date: treat them as already approved
+                const old = await Booking.updateMany({ kind: "purchase", status: "pending", paperworkDate: { $exists: false } }, { status: "confirmed" });
+                if (old.modifiedCount) console.log(`${old.modifiedCount} older purchase(s) marked as approved`);
+                await importOldPhotos();
+                await syncCatalogue();
+            })
+            .catch((e) => { ready = null; throw e; });   // try again on the next request
+    }
+
+    return ready;
+}
+
+if (require.main === module) {
+    // npm start / Render / your own computer: a normal long-running server
+    init()
+        .then(() => {
+            app.listen(PORT, () => {
+                console.log(`Autowise Motors running at http://localhost:${PORT}`);
+            });
+        })
+        .catch((error) => {
+            console.error("Server startup failed:", error.message);
+            process.exit(1);
         });
-    })
-    .catch((error) => {
-        console.error("Server startup failed:", error.message);
-        process.exit(1);
-    });
+} else {
+    // Vercel (api/index.js): there is no long-running server, so every request waits for init() first
+    module.exports = app;
+}
+
+module.exports.init = init;

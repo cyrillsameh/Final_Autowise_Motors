@@ -1,15 +1,14 @@
-
 const mongoose = require("mongoose");
 
+// Connects once. It throws on failure; the caller decides what to do (stop the server, or answer 503 and retry on the next request).
 const connectDB = async () => {
-    try {
-        await mongoose.connect(process.env.MONGODB_URI);
+    if (mongoose.connection.readyState === 1) return;
 
-        console.log("MongoDB Connected Successfully!");
-    } catch (error) {
-        console.log("MongoDB Connection Failed:", error.message);
-        process.exit(1);
-    }
+    if (!process.env.MONGODB_URI) throw new Error("MONGODB_URI is not set");
+
+    await mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 8000 });
+
+    console.log("MongoDB Connected Successfully!");
 };
 
 module.exports = connectDB;

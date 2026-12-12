@@ -99,7 +99,7 @@ export default function BookingModal({ mode, car, onClose }) {
 
       if (mode === "buy") {
         const blob = await shrinkImage(idFile);
-        if (blob.size > MAX_PHOTO) throw new Error("The photo is larger than 5 MB");
+        if (blob.size > MAX_PHOTO) throw new Error("The photo is larger than 4 MB");
         const { id } = await uploadIdPhoto(blob);
         await api("/purchases", { method: "POST", body: { ...base, payment: v.payment, paperworkDate: v.paperworkDate, idDocumentId: id } });
         toast("Purchase request sent for " + car.name + " (" + chosen.name + "). The admin will review it.");

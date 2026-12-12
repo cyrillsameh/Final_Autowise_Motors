@@ -14,5 +14,5 @@ export async function shrinkImage(file, maxSide = 1400, quality = 0.85) {
   }
 }
 
-export const MAX_PHOTO = 5 * 1024 * 1024;
+export const MAX_PHOTO = 4 * 1024 * 1024;
 export const okImageType = (f) => /^image\/(jpeg|png|webp)$/.test(f.type);

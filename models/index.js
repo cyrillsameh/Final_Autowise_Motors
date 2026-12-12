@@ -12,6 +12,6 @@ module.exports = {
     IdDocument: require("./IdDocument"),
     CarImage: require("./CarImage"),
     Meta: require("./Meta"),
-    CarImage: require("./CarImage"),
-    Meta: require("./Meta")
+    Session: require("./Session"),
+    Lock: require("./Lock")
 };
